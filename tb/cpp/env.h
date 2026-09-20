@@ -155,6 +155,14 @@ class Env {
   Pdma pdma_read(size_t n, bool handshake = true);
   Pdma pdma_write(const Bytes& b, bool handshake = true);
 
+  // The same window on the second instance, which is the one with a card
+  // behind it.  Nothing drove the SD stack this way until a throughput
+  // measurement needed a host faster than a register at a time: programmed
+  // I/O leaves the card clocked for under half a command, so it says nothing
+  // about what the card costs.
+  Pdma sd_pdma_read(size_t n, bool handshake = true);
+  Pdma sd_pdma_write(const Bytes& b, bool handshake = true);
+
   // ---- a real DMA controller ---------------------------------------------
   //
   // One DACK cycle per DRQ, and End of Process asserted with the last byte.

@@ -283,3 +283,44 @@ TEST_PENDING(perf_the_card_is_clocked_without_gaps_between_bytes,
                 std::to_string(ideal_x100) +
                 "/100, so the shifter is idling between bytes");
 }
+
+// A host that moves bytes through the pseudo-DMA window instead of a register
+// at a time, which is what the Macintosh driver does and what every machine
+// here with a DMA controller in front of the chip amounts to.  It is the case
+// the SD side's byte rate actually matters in: with programmed I/O the card is
+// clocked for well under half the command and nothing is waiting for it.
+TEST(perf_a_fast_host_leaves_the_card_as_the_bottleneck) {
+  env.power_on_reset();
+  CHECK(env.wait_card_ready());
+  env.card().fill_pattern(77, 0x2468);
+
+  env.sd_drv().use_pdma = true;
+
+  SpiWatch w;
+  w.attach(env);
+  w.zero();
+
+  u64 t_cmd = env.sim().time_ps();
+  SciDriver::Result r =
+      env.sd_drv().execute(env.cfg().target_id, read6(77, 1), Bytes(), 512);
+  u64 total = env.ticks_for_ps(env.sim().time_ps() - t_cmd);
+  CHECK_SD(r.ok);
+  CHECK_EQ(r.status, ST_GOOD);
+  CHECK_EQ(r.data, env.card().read_block(77));
+
+  u64 span = w.last - w.first;
+  u64 occupancy = (span * 100) / total;
+  note("through the pseudo-DMA window the card is clocked for " +
+       std::to_string(occupancy) + "% of the command, against " +
+       std::to_string(w.bytes()) + " bytes on the wire");
+
+  // The point of the number, and the reason this test exists rather than an
+  // argument in a comment: with the bus this fast the card is what the
+  // command is waiting for, so what `sd_spi` costs a byte stops being
+  // invisible.  Half is a long way below what it measures and still far above
+  // the 43% programmed I/O gives.
+  CHECK_MSG(occupancy > 50,
+            "the card was clocked for only " + std::to_string(occupancy) +
+                "% of a pseudo-DMA command, so the bus is still the slow side "
+                "and the SD byte rate is not what to work on");
+}

@@ -20,7 +20,7 @@ machine the co-simulation actually boots is an i386 Linux, because every Mac
 emulator needs a ROM a script cannot fetch; `cosim/README.md` argues that at
 length, and it is the question everyone asks first.
 
-The design is complete and works.  127 of its 128 tests pass on both boards at
+The design is complete and works.  128 of its 129 tests pass on both boards at
 three clock rates, and an unmodified Linux mounts a filesystem off it.  The one
 that is pending is a `perf_` measurement of throughput work in progress, not a
 fault - see *Tests* below.

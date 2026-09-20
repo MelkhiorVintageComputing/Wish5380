@@ -160,8 +160,15 @@ void Env::bind_models() {
   RegPort sp2;
   sp2.write = [this](uint8_t a, uint8_t v) { sd_chip_write(a, v); };
   sp2.read = [this](uint8_t a) { return sd_chip_read(a); };
-  sp2.pdma_read = [](uint8_t*, size_t) { return false; };
-  sp2.pdma_write = [](const uint8_t*, size_t) { return false; };
+  sp2.pdma_read = [this](uint8_t* buf, size_t n) {
+    Pdma p = sd_pdma_read(n, /*handshake=*/true);
+    if (p.error) return false;
+    for (size_t i = 0; i < n && i < p.data.size(); i++) buf[i] = p.data[i];
+    return true;
+  };
+  sp2.pdma_write = [this](const uint8_t* buf, size_t n) {
+    return !sd_pdma_write(Bytes(buf, buf + n), /*handshake=*/true).error;
+  };
   sd_drv_.reset(new SciDriver(*sim_, sp2, cfg_.host_id));
 
   sim_->eval();
@@ -326,6 +333,32 @@ Env::Pdma Env::pdma_write(const Bytes& b, bool handshake) {
   for (size_t i = 0; i < b.size(); i++) v |= uint32_t(b[i]) << (8 * i);
   host_->write32(ba, v, sel);
   out.error = host_->last_error() || host_->last_timeout();
+  return out;
+}
+
+// The same two, on the instance with a card behind it.  They differ from the
+// pair above only in which Wishbone host they go through; the window, the
+// lanes and the byte order are the board's and are the same for both.
+Env::Pdma Env::sd_pdma_read(size_t n, bool handshake) {
+  Pdma out;
+  uint32_t ba = handshake ? cfg_.hsk_base : cfg_.dma_base;
+  uint8_t sel = uint8_t((1u << n) - 1);
+  uint32_t v = sd_host_->read32(ba, sel);
+  out.error = sd_host_->last_error() || sd_host_->last_timeout();
+  if (!out.error) {
+    for (size_t i = 0; i < n; i++) out.data.push_back(uint8_t(v >> (8 * i)));
+  }
+  return out;
+}
+
+Env::Pdma Env::sd_pdma_write(const Bytes& b, bool handshake) {
+  Pdma out;
+  uint32_t ba = handshake ? cfg_.hsk_base : cfg_.dma_base;
+  uint8_t sel = uint8_t((1u << b.size()) - 1);
+  uint32_t v = 0;
+  for (size_t i = 0; i < b.size(); i++) v |= uint32_t(b[i]) << (8 * i);
+  sd_host_->write32(ba, v, sel);
+  out.error = sd_host_->last_error() || sd_host_->last_timeout();
   return out;
 }
 

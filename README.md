@@ -47,7 +47,7 @@ of BSY.
 | `sci_bus`           | arbitration, the handshake, the interrupts            | `bus_` (23), `dma_` (15) |
 | `scsi_fabric`       | the wired-OR joining everything on the bus            | `two_` (8), `bus_`     |
 | `scsi_targ`         | a direct-access device, one per drive                 | `sys_`, `two_`, `sd_`  |
-| `blk_sd`, `sd_spi`  | an SD card in SPI mode                                | `sd_`, `perf_` (5)     |
+| `blk_sd`, `sd_spi`  | an SD card in SPI mode                                | `sd_`, `perf_` (6)     |
 
 `dma_` is the chip driven by a *real* DMA controller rather than by the Mac's
 pseudo-DMA aperture, which is the CPU pretending to be one: a CPU has no End
@@ -68,7 +68,7 @@ and compares transfers against one another rather than against a stopwatch,
 because the suite is built at three clock rates and a figure in microseconds
 would be a figure about the build.
 
-127 of the 128 pass in six builds: two boards - the Macintosh, with its
+128 of the 129 pass in six builds: two boards - the Macintosh, with its
 registers sixteen bytes apart, and a generic ISA card with them one byte
 apart - at each of 7.8 MHz, 50 MHz and 125 MHz.  The part's delays are
 derived from the clock rather than written down and the register spacing is an
