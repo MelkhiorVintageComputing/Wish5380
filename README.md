@@ -68,16 +68,12 @@ and compares transfers against one another rather than against a stopwatch,
 because the suite is built at three clock rates and a figure in microseconds
 would be a figure about the build.
 
-128 of the 129 pass in six builds: two boards - the Macintosh, with its
-registers sixteen bytes apart, and a generic ISA card with them one byte
-apart - at each of 7.8 MHz, 50 MHz and 125 MHz.  The part's delays are
+All 129 pass, with none pending, in six builds: two boards - the Macintosh,
+with its registers sixteen bytes apart, and a generic ISA card with them one
+byte apart - at each of 7.8 MHz, 50 MHz and 125 MHz.  The part's delays are
 derived from the clock rather than written down and the register spacing is an
 elaboration parameter, so the regression checks whichever build it was given
 rather than a nominal one.
-
-The one that is pending is a `perf_` measurement of work that has not been
-done yet rather than a fault: `sd_spi` still idles for three system clocks
-between every byte.
 
 Beyond the regression, three guests drive the design in the two ways the chip
 can be driven.  An unmodified i386 Linux probes it with its own `g_NCR5380`,

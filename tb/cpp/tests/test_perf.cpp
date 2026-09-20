@@ -235,9 +235,7 @@ TEST(perf_a_multi_block_write_overlaps_the_bus) {
                 "still taking turns");
 }
 
-TEST_PENDING(perf_the_card_is_clocked_without_gaps_between_bytes,
-             "sd_spi has no transmit holding register, so every byte costs "
-             "three system clocks of handshake on top of its sixteen") {
+TEST(perf_the_card_is_clocked_without_gaps_between_bytes) {
   env.power_on_reset();
   CHECK(env.wait_card_ready());
   env.card().fill_pattern(21, 0x99);

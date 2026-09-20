@@ -103,7 +103,7 @@ module blk_sd #(
   // ---------------------------------------------------------------------------
 
   logic [15:0] div;
-  logic        cs, spi_go, spi_busy, spi_done;
+  logic        cs, spi_go, spi_busy, spi_done, spi_rdy;
   logic [7:0]  spi_tx, spi_rx;
 
   sd_spi u_spi (
@@ -116,16 +116,35 @@ module blk_sd #(
     .rx_o   (spi_rx),
     .done_o (spi_done),
     .busy_o (spi_busy),
+    .rdy_o  (spi_rdy),
     .sclk_o (sd_clk_o),
     .mosi_o (sd_mosi_o),
     .cs_n_o (sd_cs_n_o),
     .miso_i (sd_miso_i)
   );
 
-  // The whole sequencer runs only while the transceiver is idle, so every
-  // state issues one byte and the next visit sees the answer in `spi_rx`.
-  logic spi_idle;
-  assign spi_idle = !spi_go && !spi_busy && !spi_done;
+  // The sequencer steps when the transceiver has something to tell it: the
+  // cycle a byte completes, or any cycle with nothing outstanding at all.
+  //
+  // It used to step only when the transceiver was wholly idle, which was the
+  // same thing back when a byte could not be handed over until the last one
+  // had finished.  It is not any more: through a data phase `sd_spi` runs
+  // continuously and is never idle, so a gate that waited for idle would wait
+  // for ever.  Stepping on `done_o` is also a cycle earlier than waiting for
+  // idle, which the polling states get for nothing.
+  //
+  // `busy_o` counts a held byte, so a state that steps on `done_o` without
+  // issuing another byte does not then step again on the cycle after: there
+  // is still one outstanding and the second term stays false until it lands.
+  logic spi_step;
+  assign spi_step = spi_done || (!spi_go && !spi_busy);
+
+  // How many bytes of a read's data phase are still to be handed over.  The
+  // 512 of the block and the two of its CRC are one uninterrupted run - what
+  // to send is `0xff` whatever comes back - so they are issued by a rule of
+  // their own rather than by the states that consume them, which is what lets
+  // the shifter be fed a byte ahead.
+  logic [9:0] rd_issue;
 
   // ---------------------------------------------------------------------------
   // CRC16-CCITT, over the data of a read block.  x^16 + x^12 + x^5 + 1,
@@ -353,6 +372,18 @@ module blk_sd #(
     end
     if (ms_pulse) ms <= ms + 16'd1;
 
+    // Keep the shifter fed through a read's data phase.  This sits outside
+    // the step gate because it has to be able to issue while the machine is
+    // still waiting for the previous byte - that overlap is the whole of it.
+    // There is nothing to decide: every byte of the 512 and of the CRC that
+    // follows them is `0xff` on the wire whatever the card sends back.
+    if (!rst_i && (st == S_RD_DAT || st == S_RD_CRC) &&
+        rd_issue != 10'd0 && spi_rdy && !spi_go) begin
+      spi_tx   <= 8'hff;
+      spi_go   <= 1'b1;
+      rd_issue <= rd_issue - 10'd1;
+    end
+
     if (rst_i) begin
       st         <= S_POWER;
       ret        <= S_POWER;
@@ -373,10 +404,11 @@ module blk_sd #(
       blk_err      <= 1'b0;
       sbuf_addr <= '0;
       sbuf_wdata <= '0;
+      rd_issue   <= '0;
       tick_cnt   <= '0;
       ms         <= '0;
       ms_pulse   <= 1'b0;
-    end else if (spi_idle) begin
+    end else if (spi_step) begin
       unique case (st)
         // ---- power up ------------------------------------------------------
         S_POWER: begin
@@ -614,8 +646,12 @@ module blk_sd #(
             crc16      <= '0;
             sbuf_addr <= '0;
             st         <= S_RD_DAT;
+            // The first byte of the run goes out here; the rule above hands
+            // over the other 513 - 511 of the block and the two of the CRC -
+            // one ahead of the state that consumes them.
             spi_tx     <= 8'hff;
             spi_go     <= 1'b1;
+            rd_issue   <= 10'd513;
           end else if (spi_rx[7:4] == 4'h0) begin
             blk_err <= 1'b1;      // the card refused: address, or a bad sector
             st    <= S_FINISH;
@@ -638,8 +674,6 @@ module blk_sd #(
             bcnt <= '0;
             st   <= S_RD_CRC;
           end
-          spi_tx <= 8'hff;
-          spi_go <= 1'b1;
         end
 
         S_RD_CRC: begin
@@ -657,9 +691,6 @@ module blk_sd #(
           if (bcnt == 10'd1) begin
             if (crc16_byte(crc16, spi_rx) != 16'h0000) blk_err <= 1'b1;
             st <= S_FINISH;
-          end else begin
-            spi_tx <= 8'hff;
-            spi_go <= 1'b1;
           end
         end
 

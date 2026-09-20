@@ -13,10 +13,26 @@ several drives on one card means several SCSI IDs rather than several logical
 units.
 
 SPI mode, not the native four-bit bus.  It is slower - one bit a clock rather
-than four - and 25 MHz of it is still comfortably above the 1.5 MB/s the NCR
-5380 can manage asynchronously, so the SCSI side is the bottleneck either way.
-What it buys is that every card supports it and the protocol is small enough to
-be read in one sitting.
+than four - and what it buys is that every card supports it and the protocol is
+small enough to be read in one sitting.
+
+**Which side is the bottleneck depends on the host, and both answers are
+measured.**  This document used to say the SCSI side was slower either way,
+comparing 25 MHz of SPI against the 1.5 MB/s a 5380 manages asynchronously.
+That is true of streaming bandwidth and it was the wrong comparison: what cost
+the throughput was not either side's rate but the two of them taking turns,
+and nothing measured it.  `perf_` now does.  Through programmed I/O the card
+is clocked for 39% of a single-block read and the bus is the slow side;
+through the pseudo-DMA window it is 64% and the card is.  Same design, same
+card - the difference is entirely the host.
+
+Two things came out of measuring rather than arguing.  `scsi_targ` keeps two
+sector-buffer banks, so the card fills block N+1 while the bus is still
+carrying block N: eight blocks in one command cost 62% of eight separate ones
+where they cost 97% before.  And `sd_spi` holds one byte of lookahead, so a
+data phase clocks at exactly two system clocks a bit rather than 2.37 - it
+used to idle for three clocks between every byte, which is 15.8% of the SD
+side and was invisible to every test in the suite.
 
 ## Where answers come from
 
@@ -55,6 +71,14 @@ it is up.  Afterwards the divider changes and the same logic runs at 25 MHz.
 That change of gear is worth a test of its own: a controller that never made it
 would move data correctly and be sixty times slower, and no test that only
 checked the bytes would notice.
+
+25 MHz is one bit every two system clocks at the default 50 MHz build, and a
+byte now costs exactly sixteen.  It cost nineteen until `sd_spi` grew a
+holding register: one clock to register `go_i`, one to load the shifter and
+one for `done_o` before the sequencer's gate reopened.  Only the data phase of
+a read is handed bytes a byte ahead, because only there is the next byte known
+without looking at the answer - every polling state still pays the gap, and
+there are about fifteen such bytes against 512 that do not.
 
 ## Two things that are easy to get subtly wrong
 

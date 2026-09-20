@@ -20,10 +20,8 @@ machine the co-simulation actually boots is an i386 Linux, because every Mac
 emulator needs a ROM a script cannot fetch; `cosim/README.md` argues that at
 length, and it is the question everyone asks first.
 
-The design is complete and works.  128 of its 129 tests pass on both boards at
-three clock rates, and an unmodified Linux mounts a filesystem off it.  The one
-that is pending is a `perf_` measurement of throughput work in progress, not a
-fault - see *Tests* below.
+The design is complete.  All 129 tests pass on both boards at three clock
+rates, and an unmodified Linux mounts a filesystem off it.
 
 ### Where answers come from
 
@@ -107,12 +105,11 @@ with `board=0`, which is what the co-simulation boots against.  A test that
 needs the spacing asks `env.cfg().reg_stride`; one that hard-codes sixteen is
 a bug.
 
-The test-first loop the project was built with - add a `TEST_PENDING`,
-implement the RTL, drop the marker - is the loop for *adding* something rather
-than for finishing it, since nothing in the design is unfinished.  The one
-pending `perf_` test is exactly that loop in progress: it measures a byte rate
-the SD path does not have yet.  Behaviour that
-is not pinned by a test does not stay working.  A change that touches the RTL runs `make test-all`, not `make test`,
+Nothing is pending and nothing is unfinished, so the test-first loop the
+project was built with - add a `TEST_PENDING`, implement the RTL, drop the
+marker - is now the loop for *adding* something rather than for finishing it.
+It still applies: behaviour that is not pinned by a test does not stay
+working.  A change that touches the RTL runs `make test-all`, not `make test`,
 because a stride of one and a stride of sixteen are different decodes.
 
 ## Architecture
