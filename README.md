@@ -47,7 +47,7 @@ of BSY.
 | `sci_bus`           | arbitration, the handshake, the interrupts            | `bus_` (23), `dma_` (15) |
 | `scsi_fabric`       | the wired-OR joining everything on the bus            | `two_` (8), `bus_`     |
 | `scsi_targ`         | a direct-access device, one per drive                 | `sys_`, `two_`, `sd_`  |
-| `blk_sd`, `sd_spi`  | an SD card in SPI mode                                | `sd_`                  |
+| `blk_sd`, `sd_spi`  | an SD card in SPI mode                                | `sd_`, `perf_` (4)     |
 
 `dma_` is the chip driven by a *real* DMA controller rather than by the Mac's
 pseudo-DMA aperture, which is the CPU pretending to be one: a CPU has no End
@@ -56,17 +56,29 @@ way and is on the path a Sun 3/60 takes.
 
 A prefix is counted once, against the block it is mostly about; the others
 beside it reach the same block through something else.  Two more prefixes are
-about the testbench rather than the design: `layout_` (7) pins the constants
+about the testbench rather than the design: `layout_` (8) pins the constants
 to the datasheet and to all four drivers' own declarations, and `infra_` (5)
 checks the clock, the reset and the accessors everything else stands on - if
 one of those fails, no other result means anything.
 
-All 120 pass, with none pending, in six builds: two boards - the Macintosh,
-with its registers sixteen bytes apart, and a generic ISA card with them one
-byte apart - at each of 7.8 MHz, 50 MHz and 125 MHz.  The part's delays are
+`perf_` is the odd one out: it measures rather than checks a value.  Nothing
+else here says how long anything takes, so a change that halved the transfer
+rate would pass every other test in the suite.  It counts bytes on the wire
+and compares transfers against one another rather than against a stopwatch,
+because the suite is built at three clock rates and a figure in microseconds
+would be a figure about the build.
+
+123 of the 125 pass in six builds: two boards - the Macintosh, with its
+registers sixteen bytes apart, and a generic ISA card with them one byte
+apart - at each of 7.8 MHz, 50 MHz and 125 MHz.  The part's delays are
 derived from the clock rather than written down and the register spacing is an
 elaboration parameter, so the regression checks whichever build it was given
 rather than a nominal one.
+
+The two that are pending are both in `perf_`, and both are measurements of
+work that has not been done yet rather than faults: the card and the SCSI bus
+still take turns instead of overlapping, and `sd_spi` still idles for three
+system clocks between bytes.
 
 Beyond the regression, three guests drive the design in the two ways the chip
 can be driven.  An unmodified i386 Linux probes it with its own `g_NCR5380`,

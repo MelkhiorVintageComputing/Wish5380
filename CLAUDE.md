@@ -20,8 +20,10 @@ machine the co-simulation actually boots is an i386 Linux, because every Mac
 emulator needs a ROM a script cannot fetch; `cosim/README.md` argues that at
 length, and it is the question everyone asks first.
 
-The design is complete.  All 118 tests pass on both boards at three clock
-rates, and an unmodified Linux mounts a filesystem off it.
+The design is complete and works.  123 of its 125 tests pass on both boards at
+three clock rates, and an unmodified Linux mounts a filesystem off it.  The two
+that are pending are `perf_` measurements of throughput work in progress, not
+faults - see *Tests* below.
 
 ### Where answers come from
 
@@ -105,11 +107,12 @@ with `board=0`, which is what the co-simulation boots against.  A test that
 needs the spacing asks `env.cfg().reg_stride`; one that hard-codes sixteen is
 a bug.
 
-Nothing is pending and nothing is unfinished, so the test-first loop the
-project was built with - add a `TEST_PENDING`, implement the RTL, drop the
-marker - is now the loop for *adding* something rather than for finishing it.
-It still applies: behaviour that is not pinned by a test does not stay
-working.  A change that touches the RTL runs `make test-all`, not `make test`,
+The test-first loop the project was built with - add a `TEST_PENDING`,
+implement the RTL, drop the marker - is the loop for *adding* something rather
+than for finishing it, since nothing in the design is unfinished.  The two
+pending `perf_` tests are exactly that loop in progress: they measure the
+overlap and the byte rate that the SD path does not have yet.  Behaviour that
+is not pinned by a test does not stay working.  A change that touches the RTL runs `make test-all`, not `make test`,
 because a stride of one and a stride of sixteen are different decodes.
 
 ## Architecture
@@ -318,10 +321,20 @@ Prefixes are meaningful and ordered by trust:
 | `sys_`   | the whole thing the way a driver drives it - arbitrate, select, command, data, status, message, bus free |
 | `two_`   | what only two drives on the bus can check: the ID decode, and a wired-OR with three devices on it |
 | `sd_`    | that same stack again with a real card underneath it |
+| `perf_`  | what the SD path costs: bytes clocked to the card, and one transfer against another |
 
 If an `infra_` test breaks, no `sys_` result means anything.  The counts are
 in the top-level README and add to the total, so a prefix that stops being
 counted shows up as arithmetic.
+
+`perf_` measures rather than checks a value, and everything in it is a byte
+count or a ratio rather than a time.  The suite is built at three clock rates
+and the SPI divider is not the same at all of them, so a figure in
+microseconds would be a figure about the build.  Nothing else in the suite
+says how long anything takes: the only other timing assertion,
+`sd_the_card_is_clocked_fast_once_it_is_up`, is a four millisecond ceiling
+that exists to catch a controller which never left the initialisation clock,
+and a change that halved the transfer rate would pass it comfortably.
 
 `TEST(name)` must pass.  `TEST_PENDING(name, "reason")` runs, is expected to
 fail, and is reported as PENDING; when it starts passing the runner says XPASS
