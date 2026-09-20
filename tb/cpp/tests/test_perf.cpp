@@ -246,6 +246,7 @@ TEST_PENDING(perf_the_card_is_clocked_without_gaps_between_bytes,
   w.attach(env);
   w.zero();
 
+  u64 t_cmd = env.sim().time_ps();
   SciDriver::Result r =
       env.sd_drv().execute(env.cfg().target_id, read6(21, 1), Bytes(), 512);
   CHECK_SD(r.ok);
@@ -267,6 +268,15 @@ TEST_PENDING(perf_the_card_is_clocked_without_gaps_between_bytes,
   note("the card is clocked at " + std::to_string(per_bit_x100) +
        "/100 system clocks a bit, against an ideal of " +
        std::to_string(ideal_x100) + "/100");
+
+  // Which side is the bottleneck, which is what decides whether making the
+  // card faster is worth anything.  `span` is the clocks the card was being
+  // clocked for; the rest of the command is the SCSI bus and the phases
+  // around it.  A card that occupies well under half the command is a card
+  // nobody is waiting for.
+  u64 total = env.ticks_for_ps(env.sim().time_ps() - t_cmd);
+  note("the card was clocked for " + std::to_string((span * 100) / total) +
+       "% of the command");
   CHECK_MSG(per_bit_x100 * 100 <= ideal_x100 * 110,
             "a bit costs " + std::to_string(per_bit_x100) +
                 "/100 system clocks against an ideal of " +
