@@ -150,10 +150,23 @@ with UNRECOVERED READ ERROR, which is what a real drive would have reported.
 
 ## What it does not do
 
-* **No multi-block transfers.**  CMD18 and CMD25 would move several blocks per
-  command and are a straightforward addition; the target asks for one block at
-  a time, so the gain would be in the card protocol rather than on the SCSI
-  bus.
+* **No multi-block transfers**, and the reason is now a measurement rather
+  than an assumption.  CMD18 and CMD25 would move several blocks per command,
+  saving the seven-byte command frame, the N(CR) wait and the card's own read
+  access time on every block after the first.  A one-block read clocks 527
+  bytes to the card against 512 of payload, so that is about 3% of the wire -
+  and since `scsi_targ` grew a second bank the card's work for block N+1
+  happens while the bus is still carrying block N, which means nothing is
+  waiting for those bytes.  It would pay when the host is faster than the
+  card, which means a DMA board rather than programmed I/O.
+
+  Against that it costs the only independent reading the SD side has.  ZipCPU's
+  SDSPISIM answers CMD12, CMD18 and CMD25 with `assert(0 && "Not Implemented")`,
+  so `make -C cosim/sdcheck check` would abort rather than fail, and keeping it
+  would mean writing multi-block into that model and into `tb/cpp/sd_card.cpp`
+  both - the same author and the same reading, which is the failure mode
+  `cosim/sdcheck` exists to remove.  `perf_a_multi_block_read_overlaps_the_bus`
+  is where the number to reopen this with would come from.
 * **No card detect or write protect.**  Both are switches in the socket rather
   than anything the card says, and belong to the board.
 * **No SDIO, no MMC, no SDUC.**  The initialisation would need more branches

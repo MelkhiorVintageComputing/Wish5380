@@ -146,9 +146,7 @@ TEST(perf_a_single_block_write_clocks_no_more_bytes_than_it_must) {
                 " that the protocol needs");
 }
 
-TEST_PENDING(perf_a_multi_block_read_overlaps_the_bus,
-             "the target has one sector buffer, so the card and the SCSI bus "
-             "take turns instead of running at once") {
+TEST(perf_a_multi_block_read_overlaps_the_bus) {
   env.power_on_reset();
   CHECK(env.wait_card_ready());
   for (uint32_t i = 0; i < 8; i++) env.card().fill_pattern(64 + i, 0x300 + i);
@@ -186,6 +184,54 @@ TEST_PENDING(perf_a_multi_block_read_overlaps_the_bus,
   CHECK_MSG(ratio_pct <= 80,
             "eight blocks cost " + std::to_string(ratio_pct) +
                 "% of eight one-block reads, so the card and the bus are "
+                "still taking turns");
+}
+
+TEST(perf_a_multi_block_write_overlaps_the_bus) {
+  env.power_on_reset();
+  CHECK(env.wait_card_ready());
+
+  // A card is at its slowest after a write: the model holds the line low for
+  // a while on purpose, because a card that answered instantly would hide a
+  // controller that forgot to wait.  That busy time is exactly what the bus
+  // can be filling the other bank through.
+  Bytes one_block(512);
+  for (size_t i = 0; i < one_block.size(); i++) one_block[i] = uint8_t(i ^ 0x5a);
+  Bytes eight_blocks;
+  for (int b = 0; b < 8; b++)
+    for (size_t i = 0; i < 512; i++)
+      eight_blocks.push_back(uint8_t((i ^ 0x5a) + b));
+
+  u64 t0 = env.sim().time_ps();
+  SciDriver::Result one =
+      env.sd_drv().execute(env.cfg().target_id, write6(128, 1), one_block, 0);
+  u64 dt_one = env.sim().time_ps() - t0;
+  CHECK_SD(one.ok);
+  CHECK_EQ(one.status, ST_GOOD);
+
+  t0 = env.sim().time_ps();
+  SciDriver::Result eight = env.sd_drv().execute(env.cfg().target_id,
+                                                 write6(136, 8), eight_blocks, 0);
+  u64 dt_eight = env.sim().time_ps() - t0;
+  CHECK_SD(eight.ok);
+  CHECK_EQ(eight.status, ST_GOOD);
+
+  // Every block has to have reached the card, and in the right order: a
+  // write-behind that took the banks out of turn would be quick and would
+  // scramble the disk.
+  for (int b = 0; b < 8; b++) {
+    Bytes want(eight_blocks.begin() + b * 512,
+               eight_blocks.begin() + (b + 1) * 512);
+    CHECK_MSG(env.card().read_block(136 + b) == want,
+              "block " + std::to_string(b) + " of eight is not on the card");
+  }
+
+  u64 ratio_pct = (dt_eight * 100) / (dt_one * 8);
+  note("eight blocks written cost " + std::to_string(ratio_pct) +
+       "% of eight single blocks");
+  CHECK_MSG(ratio_pct <= 85,
+            "eight blocks written cost " + std::to_string(ratio_pct) +
+                "% of eight one-block writes, so the card and the bus are "
                 "still taking turns");
 }
 

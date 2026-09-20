@@ -20,10 +20,10 @@ machine the co-simulation actually boots is an i386 Linux, because every Mac
 emulator needs a ROM a script cannot fetch; `cosim/README.md` argues that at
 length, and it is the question everyone asks first.
 
-The design is complete and works.  123 of its 125 tests pass on both boards at
-three clock rates, and an unmodified Linux mounts a filesystem off it.  The two
-that are pending are `perf_` measurements of throughput work in progress, not
-faults - see *Tests* below.
+The design is complete and works.  127 of its 128 tests pass on both boards at
+three clock rates, and an unmodified Linux mounts a filesystem off it.  The one
+that is pending is a `perf_` measurement of throughput work in progress, not a
+fault - see *Tests* below.
 
 ### Where answers come from
 
@@ -109,9 +109,9 @@ a bug.
 
 The test-first loop the project was built with - add a `TEST_PENDING`,
 implement the RTL, drop the marker - is the loop for *adding* something rather
-than for finishing it, since nothing in the design is unfinished.  The two
-pending `perf_` tests are exactly that loop in progress: they measure the
-overlap and the byte rate that the SD path does not have yet.  Behaviour that
+than for finishing it, since nothing in the design is unfinished.  The one
+pending `perf_` test is exactly that loop in progress: it measures a byte rate
+the SD path does not have yet.  Behaviour that
 is not pinned by a test does not stay working.  A change that touches the RTL runs `make test-all`, not `make test`,
 because a stride of one and a stride of sixteen are different decodes.
 

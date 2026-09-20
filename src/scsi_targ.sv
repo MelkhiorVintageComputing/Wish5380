@@ -113,14 +113,22 @@ module scsi_targ #(
   localparam logic [7:0] ID_MASK = 8'(1 << TARGET_ID);
 
   // ---------------------------------------------------------------------------
-  // The sector buffer: one 512-byte block, dual ported so the back end can
-  // fill or drain it without going through the SCSI side.
+  // The sector buffer: two 512-byte banks, dual ported so the back end can
+  // fill or drain one while the SCSI side is moving the other.
+  //
+  // The back end does not know there are two.  `blk_rsp_t.buf_addr` is nine
+  // bits and stays nine bits, so the bank is prepended here, on both ports -
+  // which is the whole reason the second bank costs nothing on the block
+  // interface.  It costs nothing on the device either: 512 bytes is 4,096 bits
+  // of an M9K that holds 8,192, so the second bank fills the block the first
+  // one was already occupying.
   // ---------------------------------------------------------------------------
 
-  logic [7:0] mem [0:511];
-  logic [8:0] a_addr;
+  logic [7:0] mem [0:1023];
+  logic [9:0] a_addr;
   logic       a_we;
   logic [7:0] a_wdata, a_rdata;
+  logic [9:0] b_addr;
 
   // The back end's side of the buffer, and the request the state machine
   // makes of it.  Both are gathered into `blk_o` below rather than written as
@@ -156,9 +164,11 @@ module scsi_targ #(
   end
 
   always_ff @(posedge clk_i) begin
-    if (blk_i.buf_we) mem[blk_i.buf_addr] <= blk_i.buf_wdata;
-    sbuf_rdata <= mem[blk_i.buf_addr];
+    if (blk_i.buf_we) mem[b_addr] <= blk_i.buf_wdata;
+    sbuf_rdata <= mem[b_addr];
   end
+
+  assign b_addr = {bank_fetch, blk_i.buf_addr};
 
   // ---------------------------------------------------------------------------
   // State
@@ -201,6 +211,30 @@ module scsi_targ #(
   logic [3:0]  cdb_len;
   logic [31:0] lba;
   logic [23:0] blk_left;   // blocks still to transfer
+
+  // The read-ahead.  `bank_bus` is the bank the SCSI side is moving and
+  // `bank_fetch` the one the back end is filling; they are the same bank for
+  // the first block of a command and opposite for every block after it, which
+  // is what lets the card work on block N+1 while the bus is still carrying
+  // block N.  There is still exactly one request outstanding at a time, which
+  // is what `doc/block.md` asks of a target.
+  logic        bank_bus;
+  logic        bank_fetch;
+  logic        fetch_sel;   // the bank a new request would fill
+  logic [1:0]  full;        // a bank holds a block the bus has not taken yet
+  logic        fetch_busy;  // a request is outstanding
+  logic        fetch_live;  // ... and it belongs to the command still running
+  logic [31:0] fetch_lba;   // the next block to ask the media for
+  logic [23:0] fetch_left;  // how many are still to be asked for
+  logic [31:0] fetch_cur;   // the block the outstanding request is for
+  logic        wr_bank;     // the bank whose turn it is to reach the media
+  // A read that failed is reported when the block being moved has finished,
+  // not the moment the back end says so: the fault arrives for block N+1
+  // while the bus is in the middle of block N, and ending the data phase
+  // there would be a phase change mid-transfer, which is the one thing
+  // S_RDWAIT exists to avoid.
+  logic        med_err;
+  logic [31:0] med_err_lba;
   logic [2:0]  lun;
   logic        atn_seen;   // ATN was up when we were selected
   logic [7:0]  status;
@@ -350,10 +384,16 @@ module scsi_targ #(
   // The buffer is addressed by the byte index throughout, so its registered
   // read has settled by the time REQ goes true.  The write happens in the
   // cycle ACK is seen, while the initiator is still driving the byte.
-  assign a_addr  = idx[8:0];
+  assign a_addr  = {bank_bus, idx[8:0]};
   assign a_wdata = bus_i.data;
   assign a_we    = (st == S_DATAOUT) && (hs == H_REQ) && bus_i.ack &&
                    (resp_kind == R_MEDIA);
+
+  // Where a new request would put its block: the bank the bus wants if that
+  // one is still empty, which is the first block of a command, and otherwise
+  // the other one.  When both are full there is nowhere to put anything and
+  // the read-ahead stops until the bus takes one.
+  assign fetch_sel = full[bank_bus] ? ~bank_bus : bank_bus;
 
   // ---------------------------------------------------------------------------
   // Command decode
@@ -435,15 +475,96 @@ module scsi_targ #(
       blk_start <= 1'b0;
       blk_we    <= 1'b0;
       blk_lba   <= '0;
+      bank_bus    <= 1'b0;
+      bank_fetch  <= 1'b0;
+      full        <= 2'b00;
+      fetch_busy  <= 1'b0;
+      fetch_live  <= 1'b0;
+      fetch_lba   <= '0;
+      fetch_left  <= '0;
+      fetch_cur   <= '0;
+      wr_bank     <= 1'b0;
+      med_err      <= 1'b0;
+      med_err_lba  <= '0;
     end else begin
       blk_start <= 1'b0;
+
+      // The back end's transaction ends wherever the target happens to be -
+      // in the middle of a data phase, or after the command that asked for it
+      // has already been abandoned - so it is answered here rather than in
+      // any one state.  `fetch_live` is what tells those two apart: a block
+      // that arrives for a command which is no longer running is dropped,
+      // because marking its bank full would hand the next command somebody
+      // else's data.
+      if (blk_i.done) begin
+        fetch_busy <= 1'b0;
+        if (fetch_live) begin
+          if (blk_i.err) begin
+            med_err     <= 1'b1;
+            med_err_lba <= fetch_cur;
+          end else if (!blk_we) begin
+            full[bank_fetch] <= 1'b1;
+          end
+          // A written bank is the bus's again the moment the card has taken
+          // it, and not one cycle before: between `start` and `done` the bank
+          // belongs to the back end, which is the ownership rule in
+          // `doc/block.md` narrowed from the buffer to one half of it.
+          if (blk_we) full[bank_fetch] <= 1'b0;
+        end
+      end
+
+      // The read-ahead itself.  It sits outside the case because it has to be
+      // able to fire in S_RDWAIT and in S_DATAIN alike: asking for block N+1
+      // as soon as a bank is free, rather than when the bus has finished with
+      // block N, is the whole of the overlap.  Nothing is speculative - every
+      // block it asks for is one the command already covers, and S_EXEC has
+      // already checked the whole run against the media's size.
+      if ((st == S_RDWAIT || st == S_DATAIN) && resp_kind == R_MEDIA &&
+          !fetch_busy && !med_err && fetch_left != 24'd0 && !full[fetch_sel]) begin
+        blk_lba    <= fetch_lba;
+        blk_we     <= 1'b0;
+        blk_start  <= 1'b1;
+        bank_fetch <= fetch_sel;
+        fetch_cur  <= fetch_lba;
+        fetch_busy <= 1'b1;
+        fetch_live <= 1'b1;
+        fetch_lba  <= fetch_lba + 32'd1;
+        fetch_left <= fetch_left - 24'd1;
+      end
+
+      // And the same thing the other way round.  The bus fills one bank while
+      // the card is still taking the last one, instead of the target standing
+      // still through a program-and-busy that can run to milliseconds.
+      //
+      // This is an overlap and not a posted write: `done` still means the card
+      // acknowledged the block, `err` is still only read beside it, and the
+      // command does not reach GOOD status until every block has been
+      // answered for.  What changed is when the bus is allowed to run, not
+      // what a completed write means.
+      if ((st == S_DATAOUT || st == S_WRWAIT) && resp_kind == R_MEDIA &&
+          !fetch_busy && !med_err && fetch_left != 24'd0 && full[wr_bank]) begin
+        blk_lba    <= fetch_lba;
+        blk_we     <= 1'b1;
+        blk_start  <= 1'b1;
+        bank_fetch <= wr_bank;
+        fetch_cur  <= fetch_lba;
+        fetch_busy <= 1'b1;
+        fetch_live <= 1'b1;
+        wr_bank    <= ~wr_bank;
+        fetch_lba  <= fetch_lba + 32'd1;
+        fetch_left <= fetch_left - 24'd1;
+      end
 
       // A bus reset outranks everything: release the bus and forget the
       // command.  This is the target's side of what the 5380 does with RST.
       if (bus_i.rst) begin
-        st      <= S_IDLE;
-        hs      <= H_SETUP;
-        sel_cnt <= '0;
+        st         <= S_IDLE;
+        hs         <= H_SETUP;
+        sel_cnt    <= '0;
+        fetch_live <= 1'b0;
+        fetch_left <= '0;
+        full       <= 2'b00;
+        med_err     <= 1'b0;
       end else begin
         unique case (st)
           // ---- waiting to be selected -------------------------------------
@@ -641,11 +762,22 @@ module scsi_targ #(
                     resp_kind <= R_MEDIA;
                     xfer_len  <= 10'd512;
                     if (cdb_is_read) begin
-                      blk_lba   <= cmd_lba;
-                      blk_we    <= 1'b0;
-                      blk_start <= 1'b1;
+                      // No `blk_start` here: the read-ahead above issues every
+                      // request a read makes, including the first, so there is
+                      // one place that decides which bank a block goes into.
+                      fetch_lba  <= cmd_lba;
+                      fetch_left <= cmd_blocks;
+                      bank_bus   <= 1'b0;
+                      full       <= 2'b00;
+                      med_err     <= 1'b0;
                       st          <= S_RDWAIT;
                     end else begin
+                      fetch_lba  <= cmd_lba;
+                      fetch_left <= cmd_blocks;
+                      bank_bus   <= 1'b0;
+                      wr_bank    <= 1'b0;
+                      full       <= 2'b00;
+                      med_err    <= 1'b0;
                       st <= S_DATAOUT;
                     end
                   end
@@ -655,15 +787,24 @@ module scsi_targ #(
           end
 
           // ---- the back end filling the buffer ------------------------------
+          //
+          // Every block of a read passes through here, and with the read-ahead
+          // running most of them pass through in a single cycle because the
+          // bank is already full.  That is deliberate rather than wasteful:
+          // S_RDWAIT holds the DATA IN phase, so entering it between blocks
+          // costs nothing the initiator can see, and leaving it in the path
+          // keeps the phase hold below true by construction.
           S_RDWAIT: begin
-            if (media_fault) begin
+            if (med_err || media_fault) begin
               sense_key  <= SK_MEDIUM_ERROR;
               sense_asc  <= ASC_UNRECOVERED_READ;
               sense_ascq <= 8'h00;
-              sense_lba  <= lba;
+              sense_lba  <= med_err ? med_err_lba : fetch_cur;
               status     <= ST_CHECK;
+              fetch_left <= '0;
+              fetch_live <= 1'b0;
               st         <= S_STATUS;
-            end else if (blk_i.done) begin
+            end else if (full[bank_bus]) begin
               idx <= '0;
               hs  <= H_SETUP;
               st  <= S_DATAIN;
@@ -671,24 +812,35 @@ module scsi_targ #(
           end
 
           // ---- the back end draining it -------------------------------------
+          //
+          // The mirror of S_RDWAIT, and like it every block passes through
+          // here whether or not there is anything to wait for, so the DATA OUT
+          // phase is held across the gap the same way.  There are two
+          // different waits in it: for a bank to come free, which is what the
+          // bus needs, and for the last block to be acknowledged, which is
+          // what GOOD status needs.
           S_WRWAIT: begin
-            if (media_fault) begin
+            if (med_err || media_fault) begin
               sense_key  <= SK_MEDIUM_ERROR;
               sense_asc  <= ASC_UNRECOVERED_READ;
               sense_ascq <= 8'h00;
-              sense_lba  <= lba;
+              sense_lba  <= med_err ? med_err_lba : fetch_cur;
               status     <= ST_CHECK;
+              fetch_left <= '0;
+              fetch_live <= 1'b0;
               st         <= S_STATUS;
-            end else if (blk_i.done) begin
-              if (blk_left == 24'd1) begin
-                st <= S_STATUS;
-              end else begin
-                blk_left <= blk_left - 24'd1;
-                lba      <= lba + 32'd1;
-                idx      <= '0;
-                hs       <= H_SETUP;
-                st       <= S_DATAOUT;
+            end else if (blk_left == 24'd0) begin
+              // The bus has delivered everything.  Nothing reaches status
+              // until the card has answered for the last block: that is the
+              // whole difference between overlapping a write and posting one.
+              if (fetch_left == 24'd0 && !fetch_busy) begin
+                fetch_live <= 1'b0;
+                st         <= S_STATUS;
               end
+            end else if (!full[bank_bus]) begin
+              idx <= '0;
+              hs  <= H_SETUP;
+              st  <= S_DATAOUT;
             end
           end
 
@@ -704,13 +856,31 @@ module scsi_targ #(
                 hs <= H_SETUP;
                 if (idx + 10'd1 == xfer_len) begin
                   idx <= '0;
-                  if (resp_kind == R_MEDIA && blk_left != 24'd1) begin
-                    blk_left    <= blk_left - 24'd1;
-                    lba         <= lba + 32'd1;
-                    blk_lba   <= lba + 32'd1;
-                    blk_we    <= 1'b0;
-                    blk_start <= 1'b1;
-                    st          <= S_RDWAIT;
+                  if (resp_kind == R_MEDIA) begin
+                    // The bus is finished with this bank, so the read-ahead
+                    // may fill it again.  Going back through S_RDWAIT rather
+                    // than straight into the next block is what makes a bank
+                    // that is already full cost one cycle and a bank that is
+                    // not cost exactly as long as the card needs.
+                    full[bank_bus] <= 1'b0;
+                    if (blk_left != 24'd1 && !med_err) begin
+                      blk_left <= blk_left - 24'd1;
+                      lba      <= lba + 32'd1;
+                      bank_bus <= ~bank_bus;
+                      st       <= S_RDWAIT;
+                    end else if (med_err) begin
+                      sense_key  <= SK_MEDIUM_ERROR;
+                      sense_asc  <= ASC_UNRECOVERED_READ;
+                      sense_ascq <= 8'h00;
+                      sense_lba  <= med_err_lba;
+                      status     <= ST_CHECK;
+                      fetch_left <= '0;
+                      fetch_live <= 1'b0;
+                      st         <= S_STATUS;
+                    end else begin
+                      fetch_live <= 1'b0;
+                      st <= S_STATUS;
+                    end
                   end else begin
                     st <= S_STATUS;
                   end
@@ -731,10 +901,15 @@ module scsi_targ #(
                 if (idx + 10'd1 == xfer_len) begin
                   idx <= '0;
                   if (resp_kind == R_MEDIA) begin
-                    blk_lba   <= lba;
-                    blk_we    <= 1'b1;
-                    blk_start <= 1'b1;
-                    st          <= S_WRWAIT;
+                    // No `blk_start` here either: the bank is simply handed
+                    // over, and the write-behind above picks it up in its own
+                    // time.  The bus goes on to the other bank if there is one
+                    // free, which S_WRWAIT decides.
+                    full[bank_bus] <= 1'b1;
+                    bank_bus       <= ~bank_bus;
+                    blk_left       <= blk_left - 24'd1;
+                    lba            <= lba + 32'd1;
+                    st             <= S_WRWAIT;
                   end else begin
                     st <= S_STATUS;
                   end

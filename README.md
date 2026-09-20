@@ -39,7 +39,7 @@ of BSY.
 
 | block               | what it is                                           | tested by              |
 |---------------------|------------------------------------------------------|------------------------|
-| `wish5380_sd`       | the whole thing: a Wishbone slave and two card slots  | `sd_` (13)             |
+| `wish5380_sd`       | the whole thing: a Wishbone slave and two card slots  | `sd_` (15)             |
 | `wish5380_wb`       | the same, for a board with some other back end        | `sys_` (24)            |
 | `wb_5380`           | machine glue: three windows, byte lanes, pseudo-DMA   | `wb_` (15)             |
 | `wish5380`          | the part itself                                       | `sys_`, `bus_`         |
@@ -47,7 +47,7 @@ of BSY.
 | `sci_bus`           | arbitration, the handshake, the interrupts            | `bus_` (23), `dma_` (15) |
 | `scsi_fabric`       | the wired-OR joining everything on the bus            | `two_` (8), `bus_`     |
 | `scsi_targ`         | a direct-access device, one per drive                 | `sys_`, `two_`, `sd_`  |
-| `blk_sd`, `sd_spi`  | an SD card in SPI mode                                | `sd_`, `perf_` (4)     |
+| `blk_sd`, `sd_spi`  | an SD card in SPI mode                                | `sd_`, `perf_` (5)     |
 
 `dma_` is the chip driven by a *real* DMA controller rather than by the Mac's
 pseudo-DMA aperture, which is the CPU pretending to be one: a CPU has no End
@@ -68,17 +68,16 @@ and compares transfers against one another rather than against a stopwatch,
 because the suite is built at three clock rates and a figure in microseconds
 would be a figure about the build.
 
-123 of the 125 pass in six builds: two boards - the Macintosh, with its
+127 of the 128 pass in six builds: two boards - the Macintosh, with its
 registers sixteen bytes apart, and a generic ISA card with them one byte
 apart - at each of 7.8 MHz, 50 MHz and 125 MHz.  The part's delays are
 derived from the clock rather than written down and the register spacing is an
 elaboration parameter, so the regression checks whichever build it was given
 rather than a nominal one.
 
-The two that are pending are both in `perf_`, and both are measurements of
-work that has not been done yet rather than faults: the card and the SCSI bus
-still take turns instead of overlapping, and `sd_spi` still idles for three
-system clocks between bytes.
+The one that is pending is a `perf_` measurement of work that has not been
+done yet rather than a fault: `sd_spi` still idles for three system clocks
+between every byte.
 
 Beyond the regression, three guests drive the design in the two ways the chip
 can be driven.  An unmodified i386 Linux probes it with its own `g_NCR5380`,

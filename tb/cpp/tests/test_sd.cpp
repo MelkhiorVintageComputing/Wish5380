@@ -257,6 +257,96 @@ TEST(sd_a_read_the_card_refuses_becomes_a_medium_error) {
   CHECK_EQ(r.status, ST_GOOD);
 }
 
+TEST(sd_a_read_that_fails_after_the_first_block_names_the_block_that_failed) {
+  env.power_on_reset();
+  CHECK(env.wait_card_ready());
+  for (uint32_t i = 0; i < 4; i++) env.card().fill_pattern(40 + i, 0x500 + i);
+
+  // The read-ahead asks for block N+1 while the bus is still carrying block
+  // N, so a failure arrives in the middle of a data phase that is not the
+  // failing block's.  Two things have to survive that: the phase must not
+  // change under the initiator before the block in flight has finished, and
+  // the sense data must name the block the card refused rather than the one
+  // the bus happened to be moving.
+  env.card().fail_read_on(42);
+
+  SciDriver::Result r =
+      env.sd_drv().execute(env.cfg().target_id, read6(40, 4), Bytes(), 4 * 512);
+  CHECK_SD(r.ok);
+  CHECK_EQ(r.status, ST_CHECK);
+
+  // Whatever arrived before the fault has to be the real thing; a prefetch
+  // that abandoned a good block along with the bad one would lose data the
+  // card was perfectly willing to give.
+  CHECK(r.data.size() >= 512);
+  Bytes first(r.data.begin(), r.data.begin() + 512);
+  CHECK_EQ(first, env.card().read_block(40));
+
+  r = env.sd_drv().execute(env.cfg().target_id, request_sense(), Bytes(), 18);
+  CHECK_SD(r.ok);
+  CHECK_EQ(uint8_t(r.data[2] & 0x0f), 0x03);  // MEDIUM ERROR
+  CHECK_EQ(r.data[12], 0x11);                 // UNRECOVERED READ ERROR
+  uint32_t info = (uint32_t(r.data[3]) << 24) | (uint32_t(r.data[4]) << 16) |
+                  (uint32_t(r.data[5]) << 8) | r.data[6];
+  CHECK_EQ(info, uint32_t(42));
+
+  // And the drive is not wedged: a bank left marked full, or a request left
+  // outstanding, would show up as the next command hanging or answering from
+  // the wrong bank.
+  env.card().fail_read_on(-1);
+  r = env.sd_drv().execute(env.cfg().target_id, read6(40, 4), Bytes(), 4 * 512);
+  CHECK_SD(r.ok);
+  CHECK_EQ(r.status, ST_GOOD);
+  for (uint32_t i = 0; i < 4; i++) {
+    Bytes got(r.data.begin() + i * 512, r.data.begin() + (i + 1) * 512);
+    CHECK_MSG(got == env.card().read_block(40 + i),
+              "block " + std::to_string(i) + " came back wrong after a fault");
+  }
+}
+
+TEST(sd_a_write_that_fails_after_the_first_block_is_not_reported_as_good) {
+  env.power_on_reset();
+  CHECK(env.wait_card_ready());
+
+  // The bus fills one bank while the card is still taking the last, so a
+  // write that fails is discovered after the initiator has already handed
+  // over more data.  The command must still end in CHECK CONDITION naming the
+  // block the card refused - an overlap that let a failed write reach GOOD
+  // status would be a posted write with the reporting quietly dropped.
+  env.card().fail_write_on(203);
+
+  Bytes payload;
+  for (int b = 0; b < 4; b++)
+    for (size_t i = 0; i < 512; i++) payload.push_back(uint8_t(i + b * 3));
+
+  SciDriver::Result r =
+      env.sd_drv().execute(env.cfg().target_id, write6(201, 4), payload, 0);
+  CHECK_SD(r.ok);
+  CHECK_EQ(r.status, ST_CHECK);
+
+  r = env.sd_drv().execute(env.cfg().target_id, request_sense(), Bytes(), 18);
+  CHECK_SD(r.ok);
+  CHECK_EQ(uint8_t(r.data[2] & 0x0f), 0x03);  // MEDIUM ERROR
+  uint32_t info = (uint32_t(r.data[3]) << 24) | (uint32_t(r.data[4]) << 16) |
+                  (uint32_t(r.data[5]) << 8) | r.data[6];
+  CHECK_EQ(info, uint32_t(203));
+
+  // The block before the failure was accepted by the card and must still be
+  // there, and the drive must take the next command normally.
+  Bytes first(payload.begin(), payload.begin() + 512);
+  CHECK_EQ(env.card().read_block(201), first);
+
+  env.card().fail_write_on(-1);
+  r = env.sd_drv().execute(env.cfg().target_id, write6(201, 4), payload, 0);
+  CHECK_SD(r.ok);
+  CHECK_EQ(r.status, ST_GOOD);
+  for (int b = 0; b < 4; b++) {
+    Bytes want(payload.begin() + b * 512, payload.begin() + (b + 1) * 512);
+    CHECK_MSG(env.card().read_block(201 + b) == want,
+              "block " + std::to_string(b) + " is wrong after a failed write");
+  }
+}
+
 TEST(sd_a_corrupt_block_is_caught_by_its_crc) {
   env.power_on_reset();
   CHECK(env.wait_card_ready());

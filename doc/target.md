@@ -106,11 +106,20 @@ selection, the ID decode, and a wired-OR with three devices on it.
 
 ## The block back end
 
-The target reaches storage through a 512-byte sector buffer and four signals -
-start, direction, block address, done - and never talks to a card itself.  The
-back end fills the buffer before a READ and drains it after a WRITE, through
-its own port on the same dual-ported memory; the two sides never touch it at
-the same time.
+The target reaches storage through a sector buffer and four signals - start,
+direction, block address, done - and never talks to a card itself.  The back
+end fills the buffer before a READ and drains it after a WRITE, through its own
+port on the same dual-ported memory.
+
+The buffer is two 512-byte banks and not one, which is what lets a multi-block
+transfer run the card and the SCSI bus at the same time: the target asks for
+block N+1 as soon as a bank is free rather than when the bus has finished with
+block N.  Measured against the same transfer done one block at a time, eight
+blocks cost 59% of eight for a read and 62% for a write.  The two sides are
+active at once and still never touch the same bank, so there is no arbitration
+and the back end never learns there are two - `buf_addr` is nine bits and the
+bank is prepended here.  `doc/block.md` states the ownership rule that makes
+that safe.
 
 That is what lets `blk_sd` stand where `tb/cpp/disk.h` stands without the SCSI
 side noticing, and it is why the regression does not have to simulate an SD

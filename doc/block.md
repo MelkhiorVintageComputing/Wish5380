@@ -103,7 +103,18 @@ linter is concerned even though no bit of it is.
 `start` is a pulse and not a level, so there is no acknowledge and no busy:
 the back end owns the transaction from the pulse to `done`.  The target issues
 no second `start` until it has seen `done`, and a multi-block command becomes
-several of these, one per block, with the SCSI data phase in between.
+several of these, one per block.
+
+**The SCSI data phase is no longer in between them.**  It was, and the cost
+was the whole of it: the bus stood still for a card round trip after every 512
+bytes and the card stood still for the whole of every burst, which measured as
+eight blocks costing 97% of eight separate one-block transfers.  The target now
+keeps two banks and asks for block N+1 as soon as a bank is free rather than
+when the bus has finished with block N, which brought that to 59% for reads and
+62% for writes.  None of it is visible here: there is still exactly one
+transaction outstanding, `start` still waits for `done`, and `buf_addr` is
+still nine bits.  What changed is which half of a 1024-byte memory those nine
+bits are inside, and that is the target's business alone.
 
 ## Three rules that are easy to get subtly wrong
 
@@ -134,36 +145,57 @@ one fails in a way that looks like something else.
 ## Who owns the buffer
 
 The memory is dual-ported and **there is no arbitration, because none is
-needed**: the SCSI side and the back end are never active at the same time.
+needed**.  The two sides are active at the same time now, but never on the
+same half of it.
 
 ```systemverilog
 always_ff @(posedge clk_i) begin
   if (a_we) mem[a_addr] <= a_wdata;
-  if (blk_i.buf_we) mem[blk_i.buf_addr] <= blk_i.buf_wdata;
-  a_rdata    <= mem[a_addr];
-  sbuf_rdata <= mem[blk_i.buf_addr];
+  a_rdata <= mem[a_addr];
 end
+
+always_ff @(posedge clk_i) begin
+  if (blk_i.buf_we) mem[b_addr] <= blk_i.buf_wdata;
+  sbuf_rdata <= mem[b_addr];
+end
+
+assign a_addr = {bank_bus,   idx[8:0]};
+assign b_addr = {bank_fetch, blk_i.buf_addr};
 ```
 
-The two write ports are separate statements in one `always_ff`, so a
-simultaneous write to the same address would resolve by source order rather
-than by any rule worth relying on.  That is not a latent bug, it is the
-consequence of the ownership rule: between `start` and `done` the buffer
-belongs to the back end, and outside that window it belongs to the SCSI
-side.  **A back end that touched the buffer outside its window would corrupt
-data with no error anywhere**, which is the strongest reason the rule is stated
-rather than enforced - enforcing it costs a port and a comparator on a
-condition that cannot arise unless a back end is already wrong.
+One `always_ff` per port because that is the shape a synthesiser recognises as
+a true dual-port RAM; a single block costs 11,471 logic elements on a MAX 10
+instead of one M9K.  And two banks rather than one because the M9K holds 8,192
+bits where 512 bytes is 4,096: **the second bank is free**, which is the reason
+this was worth doing at all.
+
+The ownership rule is the same rule it always was, narrowed from the buffer to
+one half of it: **between `start` and `done` the bank named by `bank_fetch`
+belongs to the back end, and outside that window it belongs to the SCSI side.**
+`bank_bus` is never equal to `bank_fetch` while both are working, which is what
+makes the absence of arbitration true rather than lucky.  **A back end that
+touched the buffer outside its window would corrupt data with no error
+anywhere**, which is the strongest reason the rule is stated rather than
+enforced - enforcing it costs a port and a comparator on a condition that
+cannot arise unless a back end is already wrong.
+
+The back end sees none of this.  It addresses one 512-byte block, and the bank
+bit is prepended on both ports by the target, so a replacement back end written
+against the nine-bit `buf_addr` in this document works unchanged.
 
 ## What it does not do, and why
 
 * **No multi-block transfer.**  A READ of thirty-two blocks is thirty-two
   transactions.  The card protocol has CMD18 and CMD25 for runs and `doc/sd.md`
-  notes them as a straightforward addition, but the gain would be in the card
-  protocol rather than on the SCSI bus, which is the slower side.
-* **No queueing and no overlap.**  One outstanding transaction, always.  A
-  back end with real seek latency would benefit from a second, and nothing here
-  reaches for it because the target has one buffer.
+  notes them as a straightforward addition; now that the card is overlapped
+  with the bus, what they would save is command framing nothing is waiting for.
+  `doc/sd.md` has the numbers and the reason this stayed undone.
+* **No queueing.**  One outstanding transaction, always.  A back end with real
+  seek latency would benefit from a second, and nothing here reaches for it -
+  the overlap the target gets instead comes from having two banks rather than
+  from having two requests in flight, which keeps this interface the width it
+  was.  The difference matters for a back end that could answer two requests
+  faster than two in a row: it will not be asked to.
 * **No byte enables and no partial blocks.**  Every transfer is all 512 bytes.
 * **No block size.**  It is 512 on both sides and in the SCSI target's
   READ CAPACITY.  SCSI2SD-style configurations carry a `bytesPerSector` and
