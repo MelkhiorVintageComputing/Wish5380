@@ -472,6 +472,14 @@ Every source file carries `SPDX-License-Identifier: MIT`.  The files under
   `wish5380_wb` overrides it.  And a mutation that leaves a signal unused
   fails the build rather than the test, which looks like a passing mutation
   if only the summary line is read.
+* **`xvlog` rejects a use that precedes a declaration**, where Verilator,
+  Icarus and Yosys all accept one.  Nothing here builds with Vivado, so
+  **nothing in `make lint`, `make lint-icarus` or `make synth` will catch a
+  reintroduction** - this arrived as a patch from someone who does.  In
+  practice it means a continuous assignment goes below the signals it reads
+  rather than beside the thing it feeds: `scsi_targ`'s two sector-buffer
+  addresses are both assigned down with the rest of the combinational logic
+  for that reason, and not next to the memory they address.
 * Icarus prints `sorry: constant selects in always_* processes ...` for the
   field-by-field assembly of `csb_o`.  It concerns sensitivity-list
   construction in an `always_comb`, is harmless, and does not fail the run;

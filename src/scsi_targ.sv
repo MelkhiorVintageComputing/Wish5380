@@ -168,8 +168,6 @@ module scsi_targ #(
     sbuf_rdata <= mem[b_addr];
   end
 
-  assign b_addr = {bank_fetch, blk_i.buf_addr};
-
   // ---------------------------------------------------------------------------
   // State
   // ---------------------------------------------------------------------------
@@ -228,6 +226,7 @@ module scsi_targ #(
   logic [23:0] fetch_left;  // how many are still to be asked for
   logic [31:0] fetch_cur;   // the block the outstanding request is for
   logic        wr_bank;     // the bank whose turn it is to reach the media
+
   // A read that failed is reported when the block being moved has finished,
   // not the moment the back end says so: the fault arrives for block N+1
   // while the bus is in the middle of block N, and ending the data phase
@@ -384,7 +383,15 @@ module scsi_targ #(
   // The buffer is addressed by the byte index throughout, so its registered
   // read has settled by the time REQ goes true.  The write happens in the
   // cycle ACK is seen, while the initiator is still driving the byte.
+  //
+  // Both ports are addressed here, down among the declarations' users rather
+  // than up beside the memory they reach, because `bank_bus` and `bank_fetch`
+  // are declared with the rest of the read-ahead's state: xvlog rejects a use
+  // that precedes a declaration where Verilator, Icarus and Yosys all accept
+  // it.  Keeping the two addresses together is no loss - they differ only in
+  // which bank bit they prepend.
   assign a_addr  = {bank_bus, idx[8:0]};
+  assign b_addr  = {bank_fetch, blk_i.buf_addr};
   assign a_wdata = bus_i.data;
   assign a_we    = (st == S_DATAOUT) && (hs == H_REQ) && bus_i.ack &&
                    (resp_kind == R_MEDIA);
