@@ -326,8 +326,15 @@ module sci_bus #(
   // What we drive, by role.  A target holds REQ up through D_R_WANT because
   // it is REQ that asks the initiator for the byte in the first place; an
   // initiator has nothing to drive there, because it is waiting to be asked.
+  //
+  // An initiator receiving answers REQ with ACK as soon as it has latched the
+  // byte, without waiting for DACK: "REQ true to ACK true" (T9, 11.6 DMA Read
+  // (Non-block Mode) Initiator Receive, p. 30), and ACK goes false only once
+  // both DACK and REQ are (T8, T10).  So between a byte's latch and its DACK
+  // the bus shows REQ false and ACK true; a Macintosh driver tells that a
+  // blind transfer is done by REQ being false.
   assign dma_ack = dma_mode && !dma_tgt &&
-                   (dma_st == D_S_HS || dma_st == D_R_HS);
+                   (dma_st == D_S_HS || dma_st == D_R_HAVE || dma_st == D_R_HS);
   assign dma_req = dma_mode &&  dma_tgt &&
                    (dma_st == D_S_HS || dma_st == D_R_WANT);
 

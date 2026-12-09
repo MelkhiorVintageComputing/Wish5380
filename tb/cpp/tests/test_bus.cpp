@@ -482,8 +482,14 @@ TEST(bus_dma_initiator_receive_handshakes_each_byte) {
   CHECK_MSG(!(env.chip_read(sci::R_BSR) & sci::BSR_DRQ),
             "DRQ before the target asked");
 
+  // 11.6 DMA Read (Non-block Mode) Initiator Receive (p. 30): ACK follows
+  // REQ once the byte is latched (T9), and falls only when both DACK and REQ
+  // are false (T8, T10). Even bytes: the target drops REQ before the DMA
+  // takes the byte (what a host that polls sees between bytes: REQ false,
+  // ACK true). Odd bytes: the DMA takes it while REQ is still true.
   const uint8_t bytes[] = {0x5a, 0xff, 0x00, 0x81};
-  for (uint8_t want : bytes) {
+  for (int i = 0; i < 4; i++) {
+    const uint8_t want = bytes[i];
     // The target puts the byte up and asserts REQ.
     p = env.peer();
     p.with_data(want);
@@ -494,18 +500,28 @@ TEST(bus_dma_initiator_receive_handshakes_each_byte) {
     CHECK_MSG(env.chip_read(sci::R_BSR) & sci::BSR_DRQ,
               "no DRQ after REQ went true");
     CHECK_MSG(env.dut()->dut_drq_o, "the DRQ pin disagrees with the register");
-    CHECK_MSG(!env.bus_ack(), "ACK before the byte was taken");
+    CHECK_MSG(env.bus_ack(), "no ACK after REQ went true (T9)");
 
-    // The DMA takes it, and the chip acknowledges on the bus.
-    CHECK_EQ(env.chip_read_dack(), want);
-    env.tick(1);
-    CHECK_MSG(env.bus_ack(), "no ACK after the byte was taken");
-    CHECK_MSG(!(env.chip_read(sci::R_BSR) & sci::BSR_DRQ), "DRQ stayed up");
-
-    // The target sees ACK and drops REQ; the chip drops ACK.
-    env.peer_set(&Env::Peer::req, false);
-    env.tick(2);
-    CHECK_MSG(!env.bus_ack(), "ACK outlived REQ");
+    if (i % 2 == 0) {
+      // The target sees ACK and drops REQ; ACK waits for DACK.
+      env.peer_set(&Env::Peer::req, false);
+      env.tick(2);
+      CHECK_MSG(env.bus_ack(), "ACK fell before DACK (T8)");
+      CHECK_MSG(env.chip_read(sci::R_BSR) & sci::BSR_DRQ, "DRQ fell before DACK");
+      CHECK_EQ(env.chip_read_dack(), want);
+      env.tick(2);
+      CHECK_MSG(!env.bus_ack(), "ACK outlived DACK and REQ");
+      CHECK_MSG(!(env.chip_read(sci::R_BSR) & sci::BSR_DRQ), "DRQ stayed up");
+    } else {
+      // The DMA takes it first; ACK waits for REQ.
+      CHECK_EQ(env.chip_read_dack(), want);
+      env.tick(2);
+      CHECK_MSG(env.bus_ack(), "ACK fell before REQ (T10)");
+      CHECK_MSG(!(env.chip_read(sci::R_BSR) & sci::BSR_DRQ), "DRQ stayed up");
+      env.peer_set(&Env::Peer::req, false);
+      env.tick(2);
+      CHECK_MSG(!env.bus_ack(), "ACK outlived REQ");
+    }
   }
 
   // The Input Data Register still holds the last byte, and reading it without

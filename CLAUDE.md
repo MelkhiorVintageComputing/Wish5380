@@ -222,6 +222,15 @@ do not "fix" them:
   ARBITRATION and nothing else; comparing IDs against the data bus is the
   driver's job, which is why Linux reads Current SCSI Data and tests it
   against `id_higher_mask`.
+* **An initiator receiving in DMA mode answers REQ with ACK, not DACK**
+  (11.6, p. 30).  T9 is "REQ true to ACK true" and DACK appears nowhere in
+  it; ACK falls only once *both* DACK and REQ are false, which is what T8 and
+  T10 each name the other as.  So between a byte's latch and the host taking
+  it the bus shows REQ false and ACK true, and a Macintosh driver tells a
+  blind transfer is over by REQ being false.  The two roles are not mirror
+  images here - a target receiving drops REQ on ACK (11.5, T9) and raises it
+  again only on both - so the shared `D_R_HS` state cannot serve both, and
+  `dma_ack` naming `D_R_HAVE` as well is not redundant.
 
 One on the glue's side, where there is no silicon to be faithful to and the
 choice had to be argued instead:
