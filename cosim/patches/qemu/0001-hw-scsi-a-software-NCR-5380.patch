@@ -113,7 +113,7 @@ new file mode 100644
 index 0000000000..81595b02f8
 --- /dev/null
 +++ b/hw/scsi/ncr5380.c
-@@ -0,0 +1,1362 @@
+@@ -0,0 +1,1373 @@
 +/*
 + * NCR 5380 SCSI protocol controller.
 + *
@@ -301,8 +301,19 @@ index 0000000000..81595b02f8
 +     * NCR 5380 from the circuit" (p. 12). */
 +    en = !test_mode;
 +
++    /* An initiator receiving answers REQ with ACK as soon as it has latched
++     * the byte, without waiting for DACK: "REQ true to ACK true" (T9, 11.6
++     * DMA Read (Non-block Mode) Initiator Receive, p. 30), and ACK goes
++     * false only once both DACK and REQ are (T8, T10).  So between a byte's
++     * latch and its DACK the bus shows REQ false and ACK true, which is how
++     * a Macintosh driver tells a blind transfer is over.  The two roles are
++     * not mirror images here - a target receiving drops REQ on ACK (11.5,
++     * T9) - so the shared _R_HS state cannot serve both.
++     */
 +    dma_ack = dma_mode && !s->dma_tgt &&
-+              (s->dma_st == NCR5380_DMA_S_HS || s->dma_st == NCR5380_DMA_R_HS);
++              (s->dma_st == NCR5380_DMA_S_HS ||
++               s->dma_st == NCR5380_DMA_R_HAVE ||
++               s->dma_st == NCR5380_DMA_R_HS);
 +    dma_req = dma_mode && s->dma_tgt &&
 +              (s->dma_st == NCR5380_DMA_S_HS ||
 +               s->dma_st == NCR5380_DMA_R_WANT);
